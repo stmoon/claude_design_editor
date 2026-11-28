@@ -36,7 +36,8 @@
   // described by plain tags instead. Blocks are what a click picks there.
   const DOC_EDIT = 'h1, h2, h3, h4, h5, h6, p, li, dt, dd, td, th, caption,'
                  + 'blockquote, figcaption, pre > code';
-  const DOC_BLOCKS = 'h1, h2, h3, h4, h5, h6, p, ul, ol, dl, table, pre,'
+  // Items, not whole lists: a click on a bullet picks that one bullet.
+  const DOC_BLOCKS = 'h1, h2, h3, h4, h5, h6, p, li, dt, dd, table, pre,'
                    + 'blockquote, figure';
 
   let cfg = null, deckName = '', current = 0, dirty = false;
@@ -49,6 +50,11 @@
   const sdoc = () => stage.contentDocument;
   const rdoc = () => rail.contentDocument;
   const slides = (doc) => [...doc.querySelectorAll(cfg.slide)];
+
+  function syncUrl() {
+    const q = '?deck=' + encodeURIComponent(deckName) + '&slide=' + (current + 1);
+    if (location.search !== q) history.replaceState(null, '', q);
+  }
 
   function say(text, tone) {
     statusEl.textContent = text;
@@ -83,7 +89,13 @@
         : sel;
       list.forEach((f) => parent.appendChild(new Option(f.split('/').pop(), f)));
     });
-    deckName = cfg.deck && files.includes(cfg.deck) ? cfg.deck : files[0];
+    // ?deck=<path>&slide=<n> reopens the same file and slide, so a bookmark or
+    // a reload lands where the work was.
+    const want = new URLSearchParams(location.search);
+    const wantDeck = want.get('deck');
+    deckName = wantDeck && files.includes(wantDeck) ? wantDeck
+      : cfg.deck && files.includes(cfg.deck) ? cfg.deck : files[0];
+    current = Math.max(0, (Number(want.get('slide')) || 1) - 1);
     sel.value = deckName;
     sel.addEventListener('change', () => {
       if (dirty && !confirm('저장하지 않은 변경이 있다. 버릴까?')) {
@@ -96,6 +108,7 @@
   }
 
   function load() {
+    syncUrl();
     stage.src = deckUrl(deckName);
     rail.src = deckUrl(deckName);
     stage.onload = initStage;
@@ -109,15 +122,7 @@
     doc.documentElement.dataset.cdeEdit = '';
     injectChrome(doc);
     ensureLayoutLink(doc);
-    // Any in-deck editor would fight over the same keys and save a half-edited
-    // document. Drop its chrome and swallow its shortcuts.
-    doc.querySelectorAll('[data-edit-ui]').forEach((el) => el.remove());
-    doc.addEventListener('keydown', (e) => {
-      // Only bare E/S belong to the old in-deck editor. Swallowing modified
-      // keys here would have eaten Ctrl+S before our own handler ran.
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!e.target.isContentEditable && 'eEsS'.includes(e.key)) e.stopImmediatePropagation();
-    }, true);
+    dropDeckUi(doc);
 
     slides(doc).forEach((s, i) => { s.dataset.cdeSlide = String(i); });
     // No normalising on open. A deck may use its own layout - .lead, .cols,
@@ -148,6 +153,11 @@
       if (pic && body.contains(pic)) startAreaDrag(e, body, 'media');
     });
     doc.addEventListener('dragstart', (e) => { if (e.target.closest?.(MEDIA_BOX)) e.preventDefault(); });
+    doc.addEventListener('pointermove', (e) => {
+      if (!docMode || e.target.closest('[data-cde-ui]')) return;
+      const item = e.target.closest(DOC_BLOCKS);
+      if (item && item !== docTool(doc).cdeItem) showDocTool(item);
+    }, { passive: true });
     doc.addEventListener('keydown', shortcuts);
     doc.addEventListener('keydown', bulletKeys);
     doc.addEventListener('keydown', (e) => {
@@ -171,6 +181,20 @@
     doc.querySelectorAll(editableSelector()).forEach((el) => {
       if (!el.closest('[data-cde-ui]')) el.setAttribute('contenteditable', 'true');
     });
+  }
+
+  // A deck brings chrome of its own - an in-deck editor, a present button. It
+  // fights the editor over the same keys, and anything it appended at runtime
+  // would land in the saved file, so it goes before either iframe is wired up.
+  function dropDeckUi(doc) {
+    doc.querySelectorAll(cfg.deckUi).forEach((el) => el.remove());
+    doc.addEventListener('keydown', (e) => {
+      // Only the bare letters belong to that chrome - E/S to an in-deck editor,
+      // F to a present button. Swallowing modified keys here would have eaten
+      // Ctrl+S before our own handler ran.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!e.target.isContentEditable && 'eEsSfF'.includes(e.key)) e.stopImmediatePropagation();
+    }, true);
   }
 
   function injectChrome(doc) {
@@ -473,6 +497,7 @@
       s.parentElement?.toggleAttribute('data-cde-current', i === current);
     });
     rl?.[current]?.parentElement?.scrollIntoView({ block: 'nearest' });
+    syncUrl();
     // Redrawing the chrome must never be able to block navigation, and a
     // failure in one part must not leave the toolbar describing another slide.
     try {
@@ -853,6 +878,17 @@
       item = item.parentElement;
     }
     pushUndo();
+    if (docMode) {
+      const list = item.parentElement;
+      item.remove();
+      // A list with no items left would still save, and still indent.
+      if (list?.matches('ul, ol, dl') && !list.querySelector(':scope > li, :scope > dt, :scope > dd')) {
+        list.remove();
+      }
+      showDocTool(null);
+      markDirty('삭제됨 - 저장 대기');
+      return;
+    }
     const cell = item.parentElement?.closest('.cde-cell');
     if (cell) {
       item.remove();
@@ -910,9 +946,48 @@
     return b;
   }
 
+  // A new block below takes the look of the one it came from: same tag and
+  // classes, placeholder text, a list keeps only its first bullet.
+  function addBelow(item) {
+    pushUndo();
+    const copy = item.cloneNode(true);
+    copy.querySelectorAll('[data-cde-ui]').forEach((el) => el.remove());
+    copy.removeAttribute('data-cde-sel');
+    if (copy.matches('ul, ol')) [...copy.children].slice(1).forEach((el) => el.remove());
+    const leaves = [copy, ...copy.querySelectorAll('[contenteditable]')]
+      .filter((el) => el.hasAttribute('contenteditable') && !el.querySelector('[contenteditable]'));
+    (leaves.length ? leaves : [copy]).forEach((el) => { el.textContent = '새 내용'; });
+    item.after(copy);
+    makeEditable(item.ownerDocument);
+    select(current);
+    selectItem(copy);
+    const target = copy.isContentEditable ? copy : copy.querySelector('[contenteditable]');
+    if (target) {
+      target.focus();
+      item.ownerDocument.getSelection().selectAllChildren(target);
+    }
+    markDirty('추가됨 - 저장 대기');
+  }
+
+  function addBelowButton(doc, item) {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'cde-add';
+    b.textContent = '+';
+    b.title = '아래에 같은 형식으로 추가';
+    b.contentEditable = 'false';
+    b.setAttribute('data-cde-ui', '');
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      addBelow(item);
+    });
+    item.appendChild(b);
+    return b;
+  }
+
   function mountTools() {
     const doc = sdoc();
-    doc.querySelectorAll('.cde-plus, .cde-del, .cde-minus, .cde-pick, .cde-grip, .cde-swap, .cde-move')
+    doc.querySelectorAll('.cde-plus, .cde-del, .cde-add, .cde-minus, .cde-pick, .cde-grip, .cde-swap, .cde-move')
        .forEach((el) => el.remove());
     const body = currentBody();
     if (!body) return;
@@ -954,6 +1029,7 @@
       [...tbox.children].filter(notUI).forEach((item) => {
         delButton(doc, item).title = item.matches('ul, ol') ? '이 글 묶음 전체 삭제 (불릿 모두)' : '이 항목 삭제 (Del)';
         blockGrip(doc, item, body);
+        addBelowButton(doc, item);
       });
     });
     body.querySelectorAll('.ul li, .cde-text li, .body-text li').forEach((li) => delButton(doc, li, true));
@@ -1853,13 +1929,84 @@
     [...box.children].forEach((b, i) => b.toggleAttribute('data-cur', i === at));
   }
 
+  // --- 문서 단락 도구 ----------------------------------------------------------
+  // A document can run to hundreds of paragraphs, so one floating tool follows
+  // the pointer instead of a button being planted inside every block.
+  function docTool(doc) {
+    let tool = doc.body.querySelector(':scope > .cde-doctool');
+    if (tool) return tool;
+    tool = doc.createElement('div');
+    tool.className = 'cde-doctool';
+    tool.contentEditable = 'false';
+    tool.setAttribute('data-cde-ui', '');
+    tool.hidden = true;
+    [['sub', '+', '세부 항목 추가'], ['del', '×', '이 단락 삭제 (Esc 후 Del)']]
+      .forEach(([act, label, title]) => {
+        const b = doc.createElement('button');
+        b.type = 'button';
+        b.dataset.act = act;
+        b.textContent = label;
+        b.title = title;
+        tool.appendChild(b);
+      });
+    tool.addEventListener('click', (e) => {
+      const act = e.target.closest('button')?.dataset.act;
+      const item = tool.cdeItem;
+      if (!act || !item?.isConnected) return;
+      if (act === 'del') removeItem(item); else addSubItem(item);
+    });
+    doc.body.appendChild(tool);
+    return tool;
+  }
+
+  function showDocTool(item) {
+    const doc = sdoc();
+    const tool = docTool(doc);
+    tool.cdeItem = item;
+    tool.hidden = !item;
+    if (!item) return;
+    tool.querySelector('[data-act="sub"]').hidden = item.tagName !== 'LI';
+    // The body is the positioning context, so the tool scrolls with the text.
+    const r = item.getBoundingClientRect(), b = doc.body.getBoundingClientRect();
+    const room = doc.documentElement.clientWidth - b.left - 64;
+    tool.style.top = (r.top - b.top) + 'px';
+    tool.style.left = Math.min(r.right - b.left - 1, room) + 'px';
+  }
+
+  // A top-level bullet grows a nested list; a sub-item gets a sibling below it,
+  // so clicking + again keeps adding at the same depth.
+  function addSubItem(li) {
+    const doc = li.ownerDocument;
+    pushUndo();
+    const item = doc.createElement('li');
+    item.textContent = '새 세부 항목';
+    if (li.parentElement.parentElement?.closest('li')) {
+      li.after(item);
+    } else {
+      const list = li.querySelector(':scope > ul, :scope > ol')
+        || li.appendChild(doc.createElement('ul'));
+      list.appendChild(item);
+    }
+    makeEditable(doc);
+    // Nested editables share their outer host; a selection inside is what
+    // puts the caret there, ready to type over the placeholder.
+    item.focus();
+    const range = doc.createRange();
+    range.selectNodeContents(item);
+    doc.getSelection().removeAllRanges();
+    doc.getSelection().addRange(range);
+    selectItem(item);
+    showDocTool(item);
+    markDirty('세부 항목 추가 - 저장 대기');
+  }
+
   // --- rail ----------------------------------------------------------------
   function initRail() {
     const doc = rdoc();
     doc.documentElement.dataset.cde = 'rail';
     injectChrome(doc);
     ensureLayoutLink(doc);
-    doc.querySelectorAll('[data-edit-ui]').forEach((el) => el.remove());
+    dropDeckUi(doc);
     slides(doc).forEach((s, i) => { s.dataset.cdeSlide = String(i); });
     // Delegated so it survives thumbnails being rebuilt, and so a click
     // anywhere in the strip - badge, padding, slide - still selects.
@@ -2036,6 +2183,7 @@
     const sel = $('deck');
     if (![...sel.options].some((o) => o.value === info.name)) sel.add(new Option(info.name, info.name));
     deckName = info.name; sel.value = info.name;
+    syncUrl();
     lastMtime = info.mtime; dirty = false;
     say('저장됨 - ' + info.name, 'ok');
   }

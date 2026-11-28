@@ -39,6 +39,9 @@ DEFAULT_CONFIG = {
     # Kinds of page "+ 새 슬라이드" offers; each copies the nearest page of it.
     'pages': {'본문': 'section.slide:not(.cover):not(.part):not([data-label="목차"])',
               '파트 구분': 'section.slide.part'},
+    # Chrome a deck adds for itself - an in-deck editor, a present button -
+    # that fights the editor and must never reach a saved file.
+    'deckUi': '[data-edit-ui], .present-btn',
     'imageDir': 'imgs',
     'autosave': True,
 }
@@ -73,6 +76,9 @@ def find_decks():
         if any(part.startswith('.') or part in SKIP_DIRS for part in rel.parts[:-1]):
             continue
         if path.suffix.lower() not in ('.html', '.htm') or path.name.startswith('_'):
+            continue
+        # build_deck.py backups (<name>.bak.html, <name>.bak-<stamp>.html) stay out of the list
+        if '.bak' in path.name:
             continue
         out.append(rel.as_posix())
     return sorted(out, key=lambda s: (s.count('/'), s.lower()))
