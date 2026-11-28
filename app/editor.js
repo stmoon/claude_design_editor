@@ -549,7 +549,9 @@
       ? [['paddingTop', 'y', 'start'], ['paddingBottom', 'y', 'end']]
       : [['paddingLeft', 'x', 'start'], ['paddingRight', 'x', 'end']];
     pads.forEach(([prop, axis, side]) =>
-      out.push({ kind: 'pad', host: body, axis, prop, side }));
+      // The band hangs on the positioned ancestor so it can reach into the
+      // margin outside the body, which clips its own overflow.
+      out.push({ kind: 'pad', host: body, at: body.offsetParent || body, axis, prop, side }));
 
     if (isGrid(body)) {
       const bands = bandsOf(body);
@@ -656,6 +658,7 @@
 
   let splits = [], dragging = false;
 
+  const EDGE = 14;   // thickness of the body padding handles
   function placeHandles() {
     const doc = sdoc();
     const body = currentBody();
@@ -674,11 +677,11 @@
         h.dataset.cdeH = String(i);
         h.dataset.cdeAxis = sp.axis;
         h.addEventListener('pointerdown', startDrag);
-        sp.host.appendChild(h);
+        (sp.at || sp.host).appendChild(h);
       });
     }
     splits.forEach((sp, i) => {
-      const h = sp.host.querySelector(`:scope > .cde-handle[data-cde-h="${i}"]`);
+      const h = (sp.at || sp.host).querySelector(`:scope > .cde-handle[data-cde-h="${i}"]`);
       if (!h) return;
       let at;
       if (sp.kind === 'tcol') {
@@ -704,11 +707,29 @@
         return;
       }
       if (sp.kind === 'pad') {
+        // The band fills the blank outside the content edge (the padding plus
+        // the body's margin), so its line runs in white space, never through
+        // the first or last line of text.
         const cs = getComputedStyle(sp.host);
+        const x = sp.axis === 'x';
+        const start = sp.side === 'start';
         const pad = parseFloat(cs[sp.prop]) || 0;
-        const full = (sp.axis === 'x' ? sp.host.getBoundingClientRect().width
-                                      : sp.host.getBoundingClientRect().height) / scale;
-        at = sp.side === 'start' ? pad + 13 : full - pad - 13;
+        const margin = parseFloat(cs[sp.prop.replace('padding', 'margin')]) || 0;
+        const ab = (sp.at || sp.host).getBoundingClientRect();
+        const bb = sp.host.getBoundingClientRect();
+        const room = (x ? ab.width : ab.height) / scale;
+        const lo = ((x ? bb.left - ab.left : bb.top - ab.top) / scale);
+        const hi = ((x ? bb.right - ab.left : bb.bottom - ab.top) / scale);
+        const edge = start ? lo + pad : hi - pad;
+        const reach = start ? edge : room - edge;
+        const size = Math.max(EDGE, Math.min(pad + margin, reach));
+        const pos = Math.max(0, Math.min(room - size, start ? edge - size : edge));
+        const across = x ? (bb.top - ab.top) / scale : (bb.left - ab.left) / scale;
+        const span = (x ? bb.height : bb.width) / scale;
+        h.style.cssText = x
+          ? `left:${pos}px;top:${across}px;height:${span}px;width:${size}px`
+          : `top:${pos}px;left:${across}px;width:${span}px;height:${size}px`;
+        return;
       } else if (sp.kind === 'track') {
         at = boundaryAt(sp);
       } else {
@@ -994,12 +1015,15 @@
 
     if (isGrid(body)) { cellTools(doc, body); return; }
 
-    // Both areas present: the media area can be dragged to a side of the body
-    // (the text takes the other side). A grip on the text too would cover its
-    // first bullet, and dragging it is the same as dragging the media the other way.
+    // Both areas present: either can be dragged to a side of the body (the
+    // other takes the opposite side). The text grip sits bottom left, in the
+    // bullet gutter, clear of the first bullet and its delete button.
     const tbox = body.querySelector(':scope > ' + TEXT_BOX.split(', ').join(', :scope > '));
     const mbox = body.querySelector(':scope > ' + MEDIA_BOX.split(', ').join(', :scope > '));
-    if (tbox && mbox && SIDES.includes(layoutName(body))) moveButton(doc, mbox, 'media', body);
+    if (tbox && mbox && SIDES.includes(layoutName(body))) {
+      moveButton(doc, mbox, 'media', body);
+      moveButton(doc, tbox, 'text', body);
+    }
 
     body.querySelectorAll(MEDIA_BOX).forEach((mbox) => {
       [...mbox.children].filter(notUI).forEach((item, index) => {
@@ -1147,6 +1171,19 @@
 
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
 
+  // A see-through copy of what is being dragged, following the pointer.
+  function ghostOf(el) {
+    const doc = el.ownerDocument, r = el.getBoundingClientRect();
+    const g = doc.createElement('div');
+    g.className = 'cde-ghost';
+    g.setAttribute('data-cde-ui', '');
+    const w = Math.min(r.width, 420), h = Math.min(r.height, 240);
+    g.style.width = w + 'px';
+    g.style.height = h + 'px';
+    doc.body.appendChild(g);
+    return { at(x, y) { g.style.left = (x - w / 2) + 'px'; g.style.top = (y - h / 2) + 'px'; }, remove() { g.remove(); } };
+  }
+
   function startBlockDrag(e, item, body) {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
@@ -1155,30 +1192,51 @@
     const mark = doc.createElement('div');
     mark.className = 'cde-insert';
     mark.setAttribute('data-cde-ui', '');
-    let drop = null, started = false;
-    const place = (r) => Object.entries(r).forEach(([k, v]) => { mark.style[k] = v + 'px'; });
+    const target = doc.createElement('div');
+    target.className = 'cde-zone';
+    target.setAttribute('data-cde-ui', '');
+    let drop = null, started = false, ghost = null;
+    const place = (el, r) => Object.entries(r).forEach(([k, v]) => { el.style[k] = v + 'px'; });
 
     const move = (ev) => {
       if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
-      if (!started) { started = true; doc.body.appendChild(mark); item.setAttribute('data-cde-lift', ''); }
+      if (!started) {
+        started = true;
+        doc.body.append(target, mark);
+        ghost = ghostOf(item);
+        item.setAttribute('data-cde-lift', '');
+      }
+      ghost.at(ev.clientX, ev.clientY);
       const boxes = [...body.querySelectorAll(TEXT_BOX + ', ' + MEDIA_BOX)].filter(shown);
       const br = body.getBoundingClientRect();
       // A text-only page: offer its right half as the new media area.
       const spare = deckNative(body) && !boxes.some((b) => b.matches(MEDIA_BOX));
       if (spare && ev.clientX > br.left + br.width / 2) {
         drop = { box: null, before: null };
-        mark.className = 'cde-insert cde-insert-zone';
-        place({ left: br.left + br.width / 2, top: br.top, width: br.width / 2, height: br.height });
+        mark.hidden = true;
+        place(target, { left: br.left + br.width / 2, top: br.top, width: br.width / 2, height: br.height });
         return;
       }
-      mark.className = 'cde-insert';
+      mark.hidden = false;
       const inside = (r) => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
       const dist = (r) => Math.hypot(Math.max(r.left - ev.clientX, 0, ev.clientX - r.right),
                                      Math.max(r.top - ev.clientY, 0, ev.clientY - r.bottom));
       const box = boxes.find((b) => inside(b.getBoundingClientRect()))
         || boxes.sort((a, b) => dist(a.getBoundingClientRect()) - dist(b.getBoundingClientRect()))[0];
-      if (!box) { drop = null; mark.style.width = '0px'; return; }
+      if (!box) { drop = null; mark.hidden = true; target.style.width = '0px'; return; }
       const kids = [...box.children].filter((k) => notUI(k) && k !== item);
+      // The middle of another block: the two trade places (a graph and a table).
+      const over = kids.find((k) => {
+        const r = k.getBoundingClientRect();
+        return inside(r) && ev.clientY > r.top + r.height * 0.25 && ev.clientY < r.bottom - r.height * 0.25;
+      });
+      if (over) {
+        drop = { swap: over };
+        mark.hidden = true;
+        const r = over.getBoundingClientRect();
+        place(target, { left: r.left, top: r.top, width: r.width, height: r.height });
+        return;
+      }
       // Before the first block whose middle is past the pointer (same row: by x).
       const before = kids.find((k) => {
         const r = k.getBoundingClientRect();
@@ -1187,10 +1245,11 @@
       }) || null;
       drop = { box, before };
       const r = box.getBoundingClientRect();
+      place(target, { left: r.left, top: r.top, width: r.width, height: r.height });
       const last = kids[kids.length - 1];
-      const y = before ? before.getBoundingClientRect().top - 6
-        : last ? last.getBoundingClientRect().bottom + 2 : r.top;
-      place({ left: r.left, top: y, width: r.width, height: 4 });
+      const y = before ? before.getBoundingClientRect().top - 7
+        : last ? last.getBoundingClientRect().bottom + 2 : r.top + 2;
+      place(mark, { left: r.left + 6, top: y, width: r.width - 12, height: 6 });
     };
 
     const up = () => {
@@ -1198,22 +1257,29 @@
       doc.removeEventListener('pointerup', up);
       item.removeAttribute('data-cde-lift');
       mark.remove();
+      target.remove();
+      ghost?.remove();
       if (!started || !drop) return;
       pushUndo();
       const nm = namesOf(body);
       // The spare half reuses the hidden, emptied media area if there is one.
-      let box = drop.box || body.querySelector(MEDIA_BOX);
-      if (!box) {
+      let box = drop.swap ? null : drop.box || body.querySelector(MEDIA_BOX);
+      if (drop.swap) {
+        const hole = doc.createComment('');
+        item.replaceWith(hole);
+        drop.swap.replaceWith(item);
+        hole.replaceWith(drop.swap);
+      } else if (!box) {
         box = doc.createElement('div');
         box.className = 'body-media';
         box.style.setProperty('--cols', '1');
         body.appendChild(box);
       }
-      if (!drop.box) {
+      if (!drop.swap && !drop.box) {
         body.dataset.layout = 'right';
         body.style.removeProperty(nm.a);
       }
-      box.insertBefore(item, drop.before);
+      if (!drop.swap) box.insertBefore(item, drop.before);
       // The areas' grids no longer match what they hold.
       body.querySelectorAll(MEDIA_BOX).forEach((m) => {
         m.style.removeProperty(nm.ctpl);
@@ -1269,12 +1335,12 @@
   }
 
   // The side of the body under the pointer, once it has really moved.
-  function startAreaDrag(e, body, kind) {
+  function startAreaDrag(e, body, kind, grabbed) {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     const doc = body.ownerDocument;
     const x0 = e.clientX, y0 = e.clientY;
-    let side = null, zone = null;
+    let side = null, zone = null, ghost = null;
     const move = (ev) => {
       if (!zone && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
       const r = body.getBoundingClientRect();
@@ -1284,7 +1350,9 @@
         zone.setAttribute('data-cde-ui', '');
         doc.body.appendChild(zone);
         body.setAttribute('data-cde-drag-area', kind);
+        ghost = ghostOf(grabbed || body.querySelector(kind === 'media' ? MEDIA_BOX : TEXT_BOX));
       }
+      ghost.at(ev.clientX, ev.clientY);
       const dx = (ev.clientX - r.left) / r.width - 0.5, dy = (ev.clientY - r.top) / r.height - 0.5;
       side = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
       // The highlighted half is where the dragged area lands.
@@ -1299,6 +1367,7 @@
       body.removeAttribute('data-cde-drag-area');
       if (!zone) return;
       zone.remove();
+      ghost.remove();
       setLayout(body, kind === 'media' ? side : OPPOSITE[side]);
     };
     doc.addEventListener('pointermove', move);
