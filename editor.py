@@ -34,8 +34,11 @@ DEFAULT_CONFIG = {
     'title': '.title, h1, h2',          # used for the slide list labels
     'media': 'figure, table, .tbl, .fig-stack, img, svg, pre',
     'heading': 'h1, h2, h3',            # 장절 - the outline shown for slideless files
-    'editable': ('.title, .kicker, .course, .display, .presenter, .lead, '
-                 '.foot-sec, .ul li, .tbl th, .tbl td, .card, p'),
+    'editable': ('.title, .kicker, .course, .display, .presenter, .lead, .part-name, '
+                 '.foot-sec, .ul li, .tbl th, .tbl td, .card, .eq-def, figcaption, p'),
+    # Kinds of page "+ 새 슬라이드" offers; each copies the nearest page of it.
+    'pages': {'본문': 'section.slide:not(.cover):not(.part):not([data-label="목차"])',
+              '파트 구분': 'section.slide.part'},
     'imageDir': 'imgs',
     'autosave': True,
 }
@@ -44,7 +47,7 @@ WRITABLE_SUFFIXES = {'.html', '.htm', '.css', '.js', '.svg', '.md', '.json'}
 # Directories never worth walking into when looking for decks.
 SKIP_DIRS = {'node_modules', '__pycache__', '.well-known'}
 MAX_DEPTH = 6
-IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.avif'}
+MEDIA_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.avif', '.mp4', '.webm'}
 
 TARGET = Path('.')
 DECK_FILE = None
@@ -175,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
         name = re.sub(r'[^A-Za-z0-9._-]', '_', Path(raw).name)
 
         if url.path == '/_upload':
-            if not name or Path(name).suffix.lower() not in IMAGE_SUFFIXES:
+            if not name or Path(name).suffix.lower() not in MEDIA_SUFFIXES:
                 return self._send(400, b'bad image name')
             data = self._body()
             if data is None:

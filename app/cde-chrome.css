@@ -55,7 +55,7 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
   font: 700 19px/1 'Inter', system-ui, sans-serif;
   opacity: 0; transition: opacity 0.12s;
 }
-.cde-media > *:hover .cde-plus, .cde-plus:hover { opacity: 1; }
+.cde-media > *:hover .cde-plus, .body-media > *:hover .cde-plus, .cde-plus:hover { opacity: 1; }
 .cde-plus:hover { background: #1d4ed8; }
 .cde-plus[data-cde-side="left"]   { left: -15px; top: 50%; margin-top: -15px; }
 .cde-plus[data-cde-side="right"]  { right: -15px; top: 50%; margin-top: -15px; }
@@ -65,7 +65,19 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
  * button needs to be a positioning context. */
 [data-cde-edit] .cde-media > *:not([data-cde-ui]),
 [data-cde-edit] .cde-text > *:not([data-cde-ui]),
-[data-cde-edit] .cde-text li { position: relative; }
+[data-cde-edit] .cde-text li,
+[data-cde-edit] .body-media > *:not([data-cde-ui]),
+[data-cde-edit] .body-text > *:not([data-cde-ui]),
+[data-cde-edit] .body-text li { position: relative; }
+.cde-swap {
+  position: absolute; z-index: 45; top: 6px; right: 38px;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(37, 99, 235, 0.9); color: #fff; cursor: pointer;
+  font: 700 15px/1 'Inter', system-ui, sans-serif;
+  opacity: 0; transition: opacity 0.12s;
+}
+[data-cde-edit] *:hover > .cde-swap, [data-cde-edit] [data-cde-sel] > .cde-swap { opacity: 1; }
+.cde-swap:hover { background: #1d4ed8; }
 .cde-del {
   position: absolute; z-index: 45; top: 6px; right: 6px;
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
@@ -82,11 +94,11 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
 }
 [data-cde-edit] [data-cde-sel] > .cde-del { opacity: 1; }
 
-[data-cde-edit] [contenteditable] {
+[data-cde-edit] [contenteditable="true"] {
   outline: 1px dashed rgba(37, 99, 235, 0.5); outline-offset: 3px; border-radius: 3px;
 }
-[data-cde-edit] [contenteditable]:hover { outline-color: #2563eb; }
-[data-cde-edit] [contenteditable]:focus {
+[data-cde-edit] [contenteditable="true"]:hover { outline-color: #2563eb; }
+[data-cde-edit] [contenteditable="true"]:focus {
   outline: 2px solid #2563eb; background: rgba(219, 234, 254, 0.4);
 }
 
@@ -106,7 +118,7 @@ html[data-cde="rail"] [data-cde-slide] {
 /* 선택 표시는 축소되지 않는 썸네일 쪽에 둔다. 슬라이드에 걸면 scale 때문에
    3px 테두리가 0.3px 로 줄어 보이지 않는다. */
 html[data-cde="rail"] .cde-thumb {
-  position: relative; margin: 0 0 14px; cursor: grab;
+  position: relative; margin: 0; cursor: grab;
   border-radius: 3px;
   outline: 3px solid transparent; outline-offset: 3px;
   transition: outline-color 0.12s;
@@ -116,6 +128,22 @@ html[data-cde="rail"] .cde-thumb[data-cde-current] {
   outline-color: #2563eb;
   box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.16);
 }
+/* 썸네일 사이의 + : 그 자리에 새 슬라이드 */
+html[data-cde="rail"] .cde-gap {
+  position: relative; height: 24px;
+  display: flex; align-items: center; justify-content: center;
+}
+html[data-cde="rail"] .cde-gap::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 11px; height: 2px;
+  background: #2563eb; opacity: 0; transition: opacity 0.12s;
+}
+html[data-cde="rail"] .cde-gap button {
+  position: relative; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%;
+  background: #2563eb; color: #fff; cursor: pointer;
+  font: 700 16px/1 'Inter', system-ui, sans-serif;
+  opacity: 0.3; transition: opacity 0.12s;
+}
+html[data-cde="rail"] .cde-gap:hover::before, html[data-cde="rail"] .cde-gap:hover button { opacity: 1; }
 html[data-cde="rail"] .cde-thumb[data-cde-drag] { cursor: grabbing; opacity: 0.5; }
 /* 끌어 놓을 자리 */
 html[data-cde="rail"] .cde-drop {
@@ -129,7 +157,7 @@ html[data-cde="rail"] .cde-no {
   padding: 1px 6px; font: 700 11px/1.5 'Inter', system-ui, sans-serif;
 }
 html[data-cde="rail"] .cde-handle, html[data-cde="rail"] .cde-plus,
-html[data-cde="rail"] .cde-del { display: none !important; }
+html[data-cde="rail"] .cde-del, html[data-cde="rail"] .cde-swap { display: none !important; }
 
 /* --- 등분 배치 (에디터 전용) --- */
 [data-cde-edit] .cde-cell { position: relative; }
@@ -155,7 +183,7 @@ html[data-cde="rail"] .cde-del { display: none !important; }
 }
 .cde-cell > *:hover > .cde-grip, .cde-grip:hover { opacity: 1; }
 .cde-grip:active { cursor: grabbing; }
-[data-cde-edit] .cde-cell > * { position: relative; }
+[data-cde-edit] .cde-cell > *:not([data-cde-ui]) { position: relative; }
 
 /* 칸을 늘리고 줄이는 손잡이. 그림 추가 버튼과 같은 모양이되 칸에 붙는다. */
 .cde-cell > .cde-plus, .cde-cell > .cde-minus { opacity: 0; }

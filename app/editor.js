@@ -18,9 +18,14 @@
   // stylesheet keys on those names, so the editor reads and writes whichever
   // set a body already uses instead of renaming it.
   const CDE_NAMES = { media: '.cde-media', a: '--cde-a', row: '--cde-row',
-                      ctpl: '--cde-ctpl', rtpl: '--cde-rtpl' };
+                      ctpl: '--cde-ctpl', rtpl: '--cde-rtpl', cols: '--cde-cols' };
   const DECK_NAMES = { media: '.body-media', a: '--split', row: '--row',
-                       ctpl: '--ctpl', rtpl: '--rtpl' };
+                       ctpl: '--ctpl', rtpl: '--rtpl', cols: '--cols' };
+  // The two areas under either naming.
+  const MEDIA_BOX = '.cde-media, .body-media';
+  const TEXT_BOX = '.cde-text, .body-text';
+  // What a figure shows; replacing it swaps this element.
+  const MEDIA_EL = 'img, video';
   const deckNative = (body) =>
     body.dataset.cdeLayout === undefined && body.dataset.layout !== undefined;
   const namesOf = (body) => (deckNative(body) ? DECK_NAMES : CDE_NAMES);
@@ -844,17 +849,20 @@
       markDirty('삭제됨 - 저장 대기');
       return;
     }
-    const mbox = item.parentElement?.closest('.cde-media');
+    const mbox = item.parentElement?.closest(MEDIA_BOX);
+    const body = currentBody();
+    const nm = namesOf(body);
     item.remove();
     if (mbox) {
       // The dragged tracks describe a grid that no longer exists.
-      mbox.style.removeProperty('--cde-ctpl');
-      mbox.style.removeProperty('--cde-rtpl');
+      mbox.style.removeProperty(nm.ctpl);
+      mbox.style.removeProperty(nm.rtpl);
       const left = [...mbox.children].filter(notUI).length;
-      const cols = Number(mbox.style.getPropertyValue('--cde-cols')) || 1;
+      const cols = Number(mbox.style.getPropertyValue(nm.cols)) || 1;
       if (left < cols) setCols(Math.max(1, left));
+      // A deck's own layout keeps the emptied half; give the text the page.
+      if (!left && deckNative(body)) body.dataset.layout = 'text';
     }
-    const body = currentBody();
     if (body && !body.querySelector('.cde-media > *')) {
       body.style.removeProperty('--cde-a');
       body.querySelectorAll('.cde-col').forEach((c) => c.style.removeProperty('--cde-row'));
@@ -895,7 +903,7 @@
 
     if (isGrid(body)) { cellTools(doc, body); return; }
 
-    body.querySelectorAll('.cde-media').forEach((mbox) => {
+    body.querySelectorAll(MEDIA_BOX).forEach((mbox) => {
       [...mbox.children].filter(notUI).forEach((item, index) => {
         [['left', '왼쪽'], ['right', '오른쪽'], ['top', '위'], ['bottom', '아래']]
           .forEach(([side, label]) => {
@@ -912,14 +920,36 @@
             item.appendChild(b);
           });
         delButton(doc, item);
+        swapButton(doc, item);
       });
     });
 
     // Any block, and any bullet, can be removed - not just figures.
-    body.querySelectorAll('.cde-text').forEach((tbox) => {
+    body.querySelectorAll(TEXT_BOX).forEach((tbox) => {
       [...tbox.children].filter(notUI).forEach((item) => delButton(doc, item));
     });
     body.querySelectorAll('.ul > li, .cde-text li').forEach((li) => delButton(doc, li, true));
+  }
+
+  // A picture or video in a figure can be swapped for another file in place.
+  function swapButton(doc, item) {
+    const el = item.matches(MEDIA_EL) ? item
+      : item.matches('figure') ? item.querySelector(MEDIA_EL) : null;
+    if (!el) return;
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'cde-swap';
+    b.textContent = '\u21c4';
+    b.title = '다른 그림/동영상으로 바꾸기';
+    b.contentEditable = 'false';
+    b.setAttribute('data-cde-ui', '');
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      pendingInsert = { replace: el };
+      fileInput.value = '';
+      fileInput.click();
+    });
+    item.appendChild(b);
   }
 
   // Every cell can grow a neighbour, be removed, take new content, and hand its
@@ -971,6 +1001,7 @@
 
       [...cell.children].filter(notUI).forEach((item) => {
         delButton(doc, item);
+        swapButton(doc, item);
         gripButton(doc, item);
       });
     });
@@ -1040,21 +1071,78 @@
                             { method: 'POST', body: file });
     if (!res.ok) { say('업로드 실패', 'bad'); return; }
     const { src } = await res.json();
-    insertImage(src, file.name);
+    const media = { src, alt: file.name };
+    if (file.type.startsWith('video/')) media.poster = await posterOf(file).catch(() => '');
+    if (pendingInsert?.replace) replaceMedia(media); else insertImage(media);
   });
 
-  function newFigure(doc, src, alt) {
+  async function upload(blob, name) {
+    const res = await fetch('/_upload?name=' + encodeURIComponent(name)
+                            + '&deck=' + encodeURIComponent(deckName),
+                            { method: 'POST', body: blob });
+    if (!res.ok) throw new Error('upload ' + res.status);
+    return (await res.json()).src;
+  }
+
+  // Print shows a video's poster, so a new video gets its first frame as one.
+  function posterOf(file) {
+    return new Promise((resolve, reject) => {
+      const v = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      const done = (fn, arg) => { URL.revokeObjectURL(url); fn(arg); };
+      v.muted = true; v.preload = 'auto';
+      v.onerror = () => done(reject, new Error('video decode'));
+      v.onloadeddata = () => { v.currentTime = Math.min(0.1, v.duration / 2 || 0); };
+      v.onseeked = () => {
+        const c = document.createElement('canvas');
+        c.width = v.videoWidth; c.height = v.videoHeight;
+        c.getContext('2d').drawImage(v, 0, 0);
+        c.toBlob((blob) => {
+          if (!blob) { done(reject, new Error('poster')); return; }
+          const name = file.name.replace(/\.[^.]+$/, '') + '_poster.jpg';
+          upload(blob, name).then((src) => done(resolve, src), (err) => done(reject, err));
+        }, 'image/jpeg', 0.9);
+      };
+      v.src = url;
+    });
+  }
+
+  // <img> or <video>, as the deck writes them: a video plays muted on its own,
+  // so it only needs its poster and controls.
+  function newMedia(doc, media) {
+    if (!media.poster && media.poster !== '') {
+      const img = doc.createElement('img');
+      img.src = media.src; img.alt = media.alt || '';
+      return img;
+    }
+    const v = doc.createElement('video');
+    v.src = media.src;
+    if (media.poster) v.poster = media.poster;
+    v.controls = true;
+    v.setAttribute('playsinline', '');
+    return v;
+  }
+
+  function newFigure(doc, media) {
     const fig = doc.createElement('figure');
     fig.className = 'fig';
     const frame = doc.createElement('span');
     frame.className = 'frame';
-    const img = doc.createElement('img');
-    img.src = src; img.alt = alt || '';
-    frame.appendChild(img); fig.appendChild(frame);
+    frame.appendChild(newMedia(doc, media)); fig.appendChild(frame);
     return fig;
   }
 
-  function insertImage(src, alt) {
+  function replaceMedia(media) {
+    const old = pendingInsert.replace;
+    pendingInsert = null;
+    if (!old.isConnected) return;
+    pushUndo();
+    old.replaceWith(newMedia(old.ownerDocument, media));
+    select(current);
+    markDirty('교체됨 - 저장 대기');
+  }
+
+  function insertImage(media) {
     const doc = sdoc();
     const body = currentBody();
     if (!body) return;
@@ -1067,24 +1155,32 @@
       const cell = (where?.cell && body.contains(where.cell)) ? where.cell
         : body.querySelector('.cde-cell[data-cde-empty]') || body.querySelector('.cde-cell');
       if (!cell) return;
-      cell.appendChild(newFigure(doc, src, alt));
+      cell.appendChild(newFigure(doc, media));
       syncGrid(body);
       select(current);
       markDirty();
-      say('그림 추가 - ' + src, 'ok');
+      say('추가됨 - ' + media.alt, 'ok');
       return;
     }
 
     let mbox = where?.mbox;
-    if (!mbox || !body.contains(mbox)) {
-      if (!body.querySelector('.cde-media')) normalize(currentSlide(), 'bottom');
+    if (!mbox || !body.contains(mbox)) mbox = body.querySelector(MEDIA_BOX);
+    if (!mbox && deckNative(body)) {
+      // Keep the deck's own layout: give it the media half it lacks.
+      mbox = doc.createElement('div');
+      mbox.className = 'body-media';
+      mbox.style.setProperty('--cols', '1');
+      body.appendChild(mbox);
+    }
+    if (!mbox) {
+      normalize(currentSlide(), 'bottom');
       mbox = currentBody().querySelector('.cde-media');
     }
 
-    const fig = newFigure(doc, src, alt);
+    const fig = newFigure(doc, media);
 
     const items = [...mbox.children].filter(notUI);
-    let cols = Number(mbox.style.getPropertyValue('--cde-cols')) || 1;
+    let cols = Number(mbox.style.getPropertyValue(namesOf(body).cols)) || 1;
     let at = items.length;
     if (where && where.index !== null) {
       const i = where.index;
@@ -1099,21 +1195,23 @@
     mbox.insertBefore(fig, items[at] || null);
     setCols(cols);
     if (currentBody().dataset.cdeLayout === 'text') currentBody().dataset.cdeLayout = 'bottom';
+    if (deckNative(body) && body.dataset.layout === 'text') body.dataset.layout = 'right';
     select(current);
     markDirty();
-    say('그림 추가 - ' + src, 'ok');
+    say('추가됨 - ' + media.alt, 'ok');
   }
 
   function setCols(n) {
     const body = currentBody();
     if (!body) return;
     const value = String(Math.max(1, Math.min(6, n)));
-    body.style.setProperty('--cde-cols', value);
-    body.querySelectorAll('.cde-media').forEach((m) => {
-      m.style.setProperty('--cde-cols', value);
+    const nm = namesOf(body);
+    body.style.setProperty(nm.cols, value);
+    body.querySelectorAll(MEDIA_BOX).forEach((m) => {
+      m.style.setProperty(nm.cols, value);
       // Hand-dragged tracks no longer match the new grid.
-      m.style.removeProperty('--cde-ctpl');
-      m.style.removeProperty('--cde-rtpl');
+      m.style.removeProperty(nm.ctpl);
+      m.style.removeProperty(nm.rtpl);
     });
     $('cols').textContent = value;
   }
@@ -1169,10 +1267,11 @@
     const band = grid ? selectedCell()?.parentElement : null;
     const has = grid
       ? true
-      : !!body?.querySelector('.cde-media')?.children.length;
+      : !!body?.querySelector(MEDIA_BOX)?.children.length;
     $('cols').textContent = grid
       ? String(cellsOf(band || bandsOf(body)[0]).length)
-      : (body?.style.getPropertyValue('--cde-cols') || '1');
+      : (body?.querySelector(MEDIA_BOX)?.style.getPropertyValue(namesOf(body).cols).trim()
+         || body?.style.getPropertyValue(namesOf(body).cols).trim() || '1');
     bar.querySelectorAll('[data-act^="cols"]').forEach((b) => { b.disabled = !has; });
     const fsRoot = sdoc()?.querySelector('[data-cde-sel]') || body
       || (docMode ? sdoc()?.body : null);
@@ -1248,24 +1347,84 @@
   // same footer and section furniture, so the deck keeps one look.
   const KEEP_TEXT = '.kicker, .course, .presenter, .foot-sec, .folio, .foot-num';
 
-  function addSlide() {
-    const from = slides(sdoc())[current];
-    if (!from) return;
+  // A new page of a kind (cfg.pages selector, or the kind of page `after`),
+  // inserted after page `after`. It copies the nearest page of that kind for
+  // its furniture, then is cleared down to a template: a title and one bullet.
+  function addSlide(kind, after = current) {
+    const all = slides(sdoc());
+    if (!all[after]) return;
+    // Nearest page of that kind, looking back first: it shares the section.
+    const near = (sel) => all.slice(0, after + 1).reverse().find((s) => s.matches(sel))
+      || all.slice(after + 1).find((s) => s.matches(sel));
+    const from = (kind && near(kind)) || all[after];
     pushUndo();
     const copy = from.cloneNode(true);
     copy.removeAttribute('data-cde-current');
     copy.querySelectorAll('[data-cde-ui]').forEach((el) => el.remove());
     copy.querySelectorAll('[data-cde-sel]').forEach((el) => el.removeAttribute('data-cde-sel'));
-    copy.querySelectorAll(cfg.editable).forEach((el) => {
-      if (!el.closest(KEEP_TEXT)) el.textContent = '';
-    });
-    from.after(copy);
+    blankSlide(copy, all);
+    all[after].after(copy);
     slides(sdoc()).forEach((s, i) => { s.dataset.cdeSlide = String(i); });
     makeEditable(sdoc());
     renumber();
     railFollow();
-    select(current + 1);
+    select(after + 1);
     markDirty('슬라이드 추가 - 저장 대기');
+  }
+
+  function blankSlide(s, all) {
+    const doc = s.ownerDocument;
+    s.querySelectorAll('aside').forEach((el) => el.remove());   // speaker notes
+    const body = s.querySelector(cfg.body);
+    if (body) {
+      const ul = doc.createElement('ul');
+      ul.className = 'ul';
+      ul.appendChild(doc.createElement('li'));
+      const native = deckNative(body);
+      body.removeAttribute('style');
+      ['cdeLayout', 'cdeGrid', 'cdeFs'].forEach((k) => { delete body.dataset[k]; });
+      if (native) {
+        const text = doc.createElement('div');
+        text.className = 'body-text';
+        text.appendChild(ul);
+        body.replaceChildren(text);
+        body.dataset.layout = 'text';
+        body.style.setProperty('--cols', '1');
+      } else {
+        body.replaceChildren(ul);
+      }
+    }
+    s.querySelectorAll(cfg.editable).forEach((el) => {
+      if (el.closest(KEEP_TEXT)) return;
+      el.textContent = el.matches(cfg.title) ? 'Title' : el.matches('li') ? '내용' : '';
+    });
+    // A label only one page has names that page; a shared one names its kind.
+    const label = s.dataset.label;
+    if (label && all.filter((x) => x.dataset.label === label).length < 2) delete s.dataset.label;
+  }
+
+  // Kinds of page the deck config names ({label: selector}) that this deck has.
+  const pageKinds = () => Object.entries(cfg.pages || {}).filter(([, sel]) => sdoc().querySelector(sel));
+
+  // Add a page after page `after`; with several kinds, ask which beside `anchor`.
+  function offerSlide(after, anchor) {
+    const kinds = pageKinds();
+    if (kinds.length < 2) { addSlide(kinds[0]?.[1] || null, after); return; }
+    const menu = $('addMenu');
+    menu.replaceChildren();
+    kinds.forEach(([label, sel]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.addEventListener('click', () => { menu.hidden = true; addSlide(sel, after); });
+      menu.appendChild(b);
+    });
+    // The anchor may sit in the rail frame: convert to this window's pixels.
+    const r = anchor.getBoundingClientRect();
+    const off = anchor.ownerDocument === document ? { left: 0, top: 0 } : rail.getBoundingClientRect();
+    menu.hidden = false;
+    menu.style.left = Math.max(8, Math.min(off.left + r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(off.top + r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
   }
 
   // Del in the slide list removes the whole page. One slide has to survive:
@@ -1420,6 +1579,7 @@
       e.preventDefault();
       removeSlide(current);
     });
+    doc.addEventListener('click', () => { $('addMenu').hidden = true; });
     initReorder(doc);
     layoutRail();
     doc.defaultView.addEventListener('resize', layoutRail);
@@ -1450,6 +1610,20 @@
       s.style.width = w + 'px';
       s.style.height = h + 'px';
       s.style.transform = `scale(${k})`;
+    });
+    // A + under every page adds one right there.
+    doc.querySelectorAll('.cde-gap').forEach((g) => g.remove());
+    doc.querySelectorAll('.cde-thumb').forEach((thumb, i) => {
+      const gap = doc.createElement('div');
+      gap.className = 'cde-gap';
+      gap.setAttribute('data-cde-ui', '');
+      const b = doc.createElement('button');
+      b.type = 'button';
+      b.textContent = '+';
+      b.title = '여기에 새 슬라이드';
+      b.addEventListener('click', (e) => { e.stopPropagation(); offerSlide(i, b); });
+      gap.appendChild(b);
+      thumb.after(gap);
     });
   }
 
@@ -1609,7 +1783,13 @@
   }
   document.addEventListener('keydown', shortcuts);
 
-  $('addSlide').addEventListener('click', addSlide);
+  $('addSlide').addEventListener('click', (e) => {
+    e.stopPropagation();
+    offerSlide(current, e.currentTarget);
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#addMenu')) $('addMenu').hidden = true;
+  });
 
   bar.addEventListener('click', (e) => {
     // closest, not e.target: buttons with an icon or a label span inside would

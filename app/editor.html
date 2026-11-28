@@ -32,7 +32,7 @@
     <button data-act="fs+" type="button">A+</button>
   </label>
 
-  <button data-act="add" type="button">그림 추가</button>
+  <button data-act="add" type="button">그림/동영상 추가</button>
   <button data-act="undo" type="button" title="되돌리기 (Ctrl+Z)" disabled>되돌리기</button>
 
   <span class="sep"></span>
@@ -49,6 +49,7 @@
     <nav id="outline" class="outline" aria-label="장절" hidden></nav>
     <button id="addSlide" type="button" class="rail-add"
             title="선택한 슬라이드 다음에 같은 디자인으로 추가">+ 새 슬라이드</button>
+    <div class="lay-menu add-menu" id="addMenu" hidden></div>
   </aside>
   <div class="grip" id="grip" title="드래그로 폭 조절"></div>
   <section class="stage" id="stagePane">
@@ -56,7 +57,7 @@
   </section>
 </main>
 
-<input type="file" id="file" accept="image/*" hidden>
+<input type="file" id="file" accept="image/*,video/mp4,video/webm" hidden>
 <script src="/_app/editor.js"></script>
 </body>
 </html>
