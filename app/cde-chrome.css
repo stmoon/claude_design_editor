@@ -78,6 +78,27 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
 }
 [data-cde-edit] *:hover > .cde-swap, [data-cde-edit] [data-cde-sel] > .cde-swap { opacity: 1; }
 .cde-swap:hover { background: #1d4ed8; }
+
+/* 글 영역, 그림 영역을 끌어 배치를 바꾸는 손잡이와 놓일 자리 */
+[data-cde-edit] .body-text, [data-cde-edit] .body-media,
+[data-cde-edit] .cde-text, [data-cde-edit] .cde-media { position: relative; }
+.cde-move {
+  position: absolute; z-index: 47; top: 0; left: 0;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px;
+  background: #0f766e; color: #fff; cursor: grab;
+  font: 700 16px/1 'Inter', system-ui, sans-serif;
+  opacity: 0; transition: opacity 0.12s;
+}
+[data-cde-edit] *:hover > .cde-move, .cde-move:hover { opacity: 0.9; }
+/* 글 영역 손잡이는 가운데 위: 왼쪽 위는 첫 불릿의 x 자리다. */
+.body-text > .cde-move, .cde-text > .cde-move { left: 50%; margin-left: -14px; }
+[data-cde-edit] .body-media img, [data-cde-edit] .cde-media img { cursor: grab; }
+.cde-zone {
+  position: fixed; z-index: 2147483000; pointer-events: none; box-sizing: border-box;
+  background: rgba(15, 118, 110, 0.14); border: 3px dashed #0f766e; border-radius: 10px;
+}
+[data-cde-drag-area="media"] > .body-media, [data-cde-drag-area="media"] > .cde-media,
+[data-cde-drag-area="text"] > .body-text, [data-cde-drag-area="text"] > .cde-text { opacity: 0.45; }
 .cde-del {
   position: absolute; z-index: 45; top: 6px; right: 6px;
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%;
@@ -85,7 +106,7 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
   font: 700 15px/1 'Inter', system-ui, sans-serif;
   opacity: 0; transition: opacity 0.12s;
 }
-.cde-del-sm { width: 20px; height: 20px; top: 2px; right: -26px; font-size: 12px; }
+.cde-del-sm { width: 20px; height: 20px; top: 0.25em; left: 0; right: auto; font-size: 12px; }
 [data-cde-edit] *:hover > .cde-del { opacity: 1; }
 .cde-del:hover { background: #b91c1c; opacity: 1; }
 
@@ -157,7 +178,8 @@ html[data-cde="rail"] .cde-no {
   padding: 1px 6px; font: 700 11px/1.5 'Inter', system-ui, sans-serif;
 }
 html[data-cde="rail"] .cde-handle, html[data-cde="rail"] .cde-plus,
-html[data-cde="rail"] .cde-del, html[data-cde="rail"] .cde-swap { display: none !important; }
+html[data-cde="rail"] .cde-del, html[data-cde="rail"] .cde-swap,
+html[data-cde="rail"] .cde-move { display: none !important; }
 
 /* --- 등분 배치 (에디터 전용) --- */
 [data-cde-edit] .cde-cell { position: relative; }

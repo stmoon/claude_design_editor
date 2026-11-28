@@ -141,7 +141,13 @@
     doc.addEventListener('pointerdown', (e) => {
       if (e.target.closest('[data-cde-ui]')) return;
       selectItem(e.target.closest(docMode ? DOC_BLOCKS : DELETABLE));
+      // A picture is grabbed to move its whole area (a plain click still selects).
+      const body = currentBody();
+      const pic = !docMode && body && !isGrid(body) && SIDES.includes(layoutName(body))
+        && e.target.closest('img, svg') && e.target.closest(MEDIA_BOX);
+      if (pic && body.contains(pic)) startAreaDrag(e, body, 'media');
     });
+    doc.addEventListener('dragstart', (e) => { if (e.target.closest?.(MEDIA_BOX)) e.preventDefault(); });
     doc.addEventListener('keydown', shortcuts);
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { doc.activeElement?.blur?.(); return; }
@@ -840,6 +846,11 @@
   // the half-width cell the pair needed.
   function removeItem(item) {
     if (!item || item.hasAttribute('data-cde-ui')) return;
+    // The last item of a list leaves no empty list behind.
+    while (item.matches('li') && item.parentElement?.matches('ul, ol')
+           && [...item.parentElement.children].filter((el) => el.matches('li')).length === 1) {
+      item = item.parentElement;
+    }
     pushUndo();
     const cell = item.parentElement?.closest('.cde-cell');
     if (cell) {
@@ -896,12 +907,20 @@
 
   function mountTools() {
     const doc = sdoc();
-    doc.querySelectorAll('.cde-plus, .cde-del, .cde-minus, .cde-pick, .cde-grip')
+    doc.querySelectorAll('.cde-plus, .cde-del, .cde-minus, .cde-pick, .cde-grip, .cde-swap, .cde-move')
        .forEach((el) => el.remove());
     const body = currentBody();
     if (!body) return;
 
     if (isGrid(body)) { cellTools(doc, body); return; }
+
+    // Both areas present: each can be dragged to a side of the body.
+    const tbox = body.querySelector(':scope > ' + TEXT_BOX.split(', ').join(', :scope > '));
+    const mbox = body.querySelector(':scope > ' + MEDIA_BOX.split(', ').join(', :scope > '));
+    if (tbox && mbox && SIDES.includes(layoutName(body))) {
+      moveButton(doc, tbox, 'text', body);
+      moveButton(doc, mbox, 'media', body);
+    }
 
     body.querySelectorAll(MEDIA_BOX).forEach((mbox) => {
       [...mbox.children].filter(notUI).forEach((item, index) => {
@@ -924,11 +943,86 @@
       });
     });
 
-    // Any block, and any bullet, can be removed - not just figures.
+    // Any block, and any bullet - nested ones too - can be removed. A list
+    // goes item by item; its last item takes the list with it.
     body.querySelectorAll(TEXT_BOX).forEach((tbox) => {
-      [...tbox.children].filter(notUI).forEach((item) => delButton(doc, item));
+      [...tbox.children].filter(notUI).filter((el) => !el.matches('ul, ol'))
+        .forEach((item) => delButton(doc, item));
     });
-    body.querySelectorAll('.ul > li, .cde-text li').forEach((li) => delButton(doc, li, true));
+    body.querySelectorAll('.ul li, .cde-text li, .body-text li').forEach((li) => delButton(doc, li, true));
+  }
+
+  // --- 영역 끌어 배치 바꾸기 ------------------------------------------------
+  // Dropping the text or media area on a side of the body puts it there:
+  // media to the bottom turns left/right into top/bottom, text to the right
+  // swaps the columns. Layout names say where the media sits.
+  const SIDES = ['right', 'left', 'top', 'bottom'];
+  const OPPOSITE = { right: 'left', left: 'right', top: 'bottom', bottom: 'top' };
+  const vertical = (name) => name === 'top' || name === 'bottom';
+
+  function setLayout(body, name) {
+    const was = layoutName(body);
+    if (name === was) return;
+    pushUndo();
+    const nm = namesOf(body);
+    // --split sizes the first track. Across orientations the old size means
+    // nothing; on the same axis the other area now comes first.
+    const split = body.style.getPropertyValue(nm.a).trim();
+    if (vertical(name) !== vertical(was) || !split.endsWith('%')) body.style.removeProperty(nm.a);
+    else body.style.setProperty(nm.a, (100 - parseFloat(split)) + '%');
+    if (deckNative(body)) body.dataset.layout = name; else body.dataset.cdeLayout = name;
+    select(current);
+    markDirty('배치 변경 - 저장 대기');
+  }
+
+  function moveButton(doc, area, kind, body) {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'cde-move';
+    b.textContent = '\u2725';
+    b.title = kind === 'media' ? '끌어서 그림 영역 위치 바꾸기 (좌, 우, 위, 아래)'
+                               : '끌어서 글 영역 위치 바꾸기 (좌, 우, 위, 아래)';
+    b.contentEditable = 'false';
+    b.setAttribute('data-cde-ui', '');
+    b.addEventListener('pointerdown', (e) => startAreaDrag(e, body, kind));
+    area.appendChild(b);
+  }
+
+  // The side of the body under the pointer, once it has really moved.
+  function startAreaDrag(e, body, kind) {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const doc = body.ownerDocument;
+    const x0 = e.clientX, y0 = e.clientY;
+    let side = null, zone = null;
+    const move = (ev) => {
+      if (!zone && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
+      const r = body.getBoundingClientRect();
+      if (!zone) {
+        zone = doc.createElement('div');
+        zone.className = 'cde-zone';
+        zone.setAttribute('data-cde-ui', '');
+        doc.body.appendChild(zone);
+        body.setAttribute('data-cde-drag-area', kind);
+      }
+      const dx = (ev.clientX - r.left) / r.width - 0.5, dy = (ev.clientY - r.top) / r.height - 0.5;
+      side = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
+      // The highlighted half is where the dragged area lands.
+      const half = vertical(side)
+        ? { left: r.left, width: r.width, top: side === 'top' ? r.top : r.top + r.height / 2, height: r.height / 2 }
+        : { top: r.top, height: r.height, left: side === 'left' ? r.left : r.left + r.width / 2, width: r.width / 2 };
+      Object.entries(half).forEach(([k, v]) => { zone.style[k] = v + 'px'; });
+    };
+    const up = () => {
+      doc.removeEventListener('pointermove', move);
+      doc.removeEventListener('pointerup', up);
+      body.removeAttribute('data-cde-drag-area');
+      if (!zone) return;
+      zone.remove();
+      setLayout(body, kind === 'media' ? side : OPPOSITE[side]);
+    };
+    doc.addEventListener('pointermove', move);
+    doc.addEventListener('pointerup', up);
   }
 
   // A picture or video in a figure can be swapped for another file in place.
