@@ -149,6 +149,7 @@
     });
     doc.addEventListener('dragstart', (e) => { if (e.target.closest?.(MEDIA_BOX)) e.preventDefault(); });
     doc.addEventListener('keydown', shortcuts);
+    doc.addEventListener('keydown', bulletKeys);
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { doc.activeElement?.blur?.(); return; }
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
@@ -861,9 +862,13 @@
       return;
     }
     const mbox = item.parentElement?.closest(MEDIA_BOX);
+    const tbox = item.parentElement?.closest(TEXT_BOX);
     const body = currentBody();
     const nm = namesOf(body);
     item.remove();
+    // All text gone: the media takes the page, as the text does in the case below.
+    if (tbox && deckNative(body) && ![...tbox.children].some(notUI)
+        && [...(body.querySelector(MEDIA_BOX)?.children || [])].some(notUI)) body.dataset.layout = 'media';
     if (mbox) {
       // The dragged tracks describe a grid that no longer exists.
       mbox.style.removeProperty(nm.ctpl);
@@ -914,13 +919,12 @@
 
     if (isGrid(body)) { cellTools(doc, body); return; }
 
-    // Both areas present: each can be dragged to a side of the body.
+    // Both areas present: the media area can be dragged to a side of the body
+    // (the text takes the other side). A grip on the text too would cover its
+    // first bullet, and dragging it is the same as dragging the media the other way.
     const tbox = body.querySelector(':scope > ' + TEXT_BOX.split(', ').join(', :scope > '));
     const mbox = body.querySelector(':scope > ' + MEDIA_BOX.split(', ').join(', :scope > '));
-    if (tbox && mbox && SIDES.includes(layoutName(body))) {
-      moveButton(doc, tbox, 'text', body);
-      moveButton(doc, mbox, 'media', body);
-    }
+    if (tbox && mbox && SIDES.includes(layoutName(body))) moveButton(doc, mbox, 'media', body);
 
     body.querySelectorAll(MEDIA_BOX).forEach((mbox) => {
       [...mbox.children].filter(notUI).forEach((item, index) => {
@@ -940,16 +944,216 @@
           });
         delButton(doc, item);
         swapButton(doc, item);
+        blockGrip(doc, item, body);
       });
     });
 
-    // Any block, and any bullet - nested ones too - can be removed. A list
-    // goes item by item; its last item takes the list with it.
+    // Any block - a whole list too - and any bullet, nested ones included, can
+    // be removed. A bullet's x sits in its gutter, a block's at its top right.
     body.querySelectorAll(TEXT_BOX).forEach((tbox) => {
-      [...tbox.children].filter(notUI).filter((el) => !el.matches('ul, ol'))
-        .forEach((item) => delButton(doc, item));
+      [...tbox.children].filter(notUI).forEach((item) => {
+        delButton(doc, item).title = item.matches('ul, ol') ? '이 글 묶음 전체 삭제 (불릿 모두)' : '이 항목 삭제 (Del)';
+        blockGrip(doc, item, body);
+      });
     });
     body.querySelectorAll('.ul li, .cde-text li, .body-text li').forEach((li) => delButton(doc, li, true));
+  }
+
+  // --- 문장(불릿) 추가 -------------------------------------------------------
+  // Enter in a bullet starts the next one (splitting at the caret), Backspace
+  // in an empty one removes it, and the toolbar's "+ 문장" adds one under the
+  // picked bullet, or at the end of the slide's text.
+  const textOf = (el) => [...el.childNodes]
+    .filter((n) => !(n.nodeType === 1 && n.hasAttribute('data-cde-ui')))
+    .map((n) => n.textContent).join('').trim();
+
+  function caretIn(el, atEnd) {
+    const doc = el.ownerDocument;
+    el.focus();
+    const r = doc.createRange();
+    const ui = [...el.childNodes].find((n) => n.nodeType === 1 && n.hasAttribute('data-cde-ui'));
+    if (atEnd && ui) r.setStartBefore(ui);
+    else { r.selectNodeContents(el); r.collapse(!atEnd); }
+    const sel = doc.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  // New bullet after `after`, holding `rest` (the split-off tail) if any.
+  function addBullet(after, list, rest) {
+    const doc = sdoc();
+    pushUndo();
+    const li = doc.createElement('li');
+    if (rest && rest.textContent.trim()) li.appendChild(rest);
+    else li.appendChild(doc.createElement('br'));   // an empty li has no line to type on
+    if (after) after.after(li); else list.appendChild(li);
+    li.setAttribute('contenteditable', 'true');
+    select(current);
+    caretIn(li, false);
+    markDirty('문장 추가 - 저장 대기');
+    return li;
+  }
+
+  function bulletKeys(e) {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const li = e.target.closest?.('li');
+    if (!li || !li.isContentEditable || !li.parentElement?.matches('ul, ol')) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const doc = li.ownerDocument, sel = doc.getSelection();
+      let rest = null;
+      if (sel.rangeCount && li.contains(sel.anchorNode)) {
+        const r = sel.getRangeAt(0);
+        r.deleteContents();
+        const tail = doc.createRange();
+        tail.setStart(r.endContainer, r.endOffset);
+        tail.setEnd(li, li.childNodes.length);
+        rest = tail.extractContents();
+        rest.querySelectorAll('[data-cde-ui]').forEach((el) => el.remove());
+      }
+      addBullet(li, null, rest);
+      return;
+    }
+    if (e.key === 'Backspace' && !textOf(li) && li.previousElementSibling?.matches('li')) {
+      e.preventDefault();
+      const prev = li.previousElementSibling;
+      pushUndo();
+      li.remove();
+      select(current);
+      caretIn(prev, true);
+      markDirty('문장 삭제 - 저장 대기');
+    }
+  }
+
+  function addLine() {
+    const body = currentBody();
+    if (!body) return;
+    const doc = sdoc();
+    const picked = doc.querySelector('[data-cde-sel]')?.closest('li');
+    if (picked && body.contains(picked)) { addBullet(picked, null, null); return; }
+    // The text area the slide uses: the picked cell, else the first text box.
+    let box = isGrid(body) ? (selectedCell() || body.querySelector('.cde-cell')) : body.querySelector(TEXT_BOX);
+    if (!box && deckNative(body)) {
+      box = doc.createElement('div');
+      box.className = 'body-text';
+      body.prepend(box);
+    }
+    // Text hidden because it was all deleted: bring the text area back.
+    if (deckNative(body) && body.dataset.layout === 'media') body.dataset.layout = 'right';
+    box = box || body;
+    const lists = [...box.querySelectorAll('ul, ol')].filter((l) => !l.parentElement.closest('li'));
+    let list = lists[lists.length - 1];
+    if (!list) {
+      list = doc.createElement('ul');
+      list.className = 'ul';
+      box.appendChild(list);
+    }
+    const items = [...list.children].filter((el) => el.matches('li'));
+    addBullet(items[items.length - 1] || null, list, null);
+  }
+
+  // --- 블록 옮기기 ----------------------------------------------------------
+  // Every block of the two areas - list, card, table, equation, figure - has a
+  // grip. Dropping it before or after another block, in either area, moves it
+  // there, so a table sharing the text area can be split off next to a figure.
+  // On a text-only page the right half of the body takes it as a new media area.
+  function blockGrip(doc, item, body) {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'cde-grip cde-grip-b';
+    b.textContent = '\u283f';
+    b.title = '끌어서 옮기기 (다른 블록 앞뒤, 글 영역과 그림 영역 사이)';
+    b.contentEditable = 'false';
+    b.setAttribute('data-cde-ui', '');
+    b.addEventListener('pointerdown', (e) => startBlockDrag(e, item, body));
+    item.appendChild(b);
+  }
+
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+
+  function startBlockDrag(e, item, body) {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const doc = item.ownerDocument;
+    const x0 = e.clientX, y0 = e.clientY;
+    const mark = doc.createElement('div');
+    mark.className = 'cde-insert';
+    mark.setAttribute('data-cde-ui', '');
+    let drop = null, started = false;
+    const place = (r) => Object.entries(r).forEach(([k, v]) => { mark.style[k] = v + 'px'; });
+
+    const move = (ev) => {
+      if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
+      if (!started) { started = true; doc.body.appendChild(mark); item.setAttribute('data-cde-lift', ''); }
+      const boxes = [...body.querySelectorAll(TEXT_BOX + ', ' + MEDIA_BOX)].filter(shown);
+      const br = body.getBoundingClientRect();
+      // A text-only page: offer its right half as the new media area.
+      const spare = deckNative(body) && !boxes.some((b) => b.matches(MEDIA_BOX));
+      if (spare && ev.clientX > br.left + br.width / 2) {
+        drop = { box: null, before: null };
+        mark.className = 'cde-insert cde-insert-zone';
+        place({ left: br.left + br.width / 2, top: br.top, width: br.width / 2, height: br.height });
+        return;
+      }
+      mark.className = 'cde-insert';
+      const inside = (r) => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+      const dist = (r) => Math.hypot(Math.max(r.left - ev.clientX, 0, ev.clientX - r.right),
+                                     Math.max(r.top - ev.clientY, 0, ev.clientY - r.bottom));
+      const box = boxes.find((b) => inside(b.getBoundingClientRect()))
+        || boxes.sort((a, b) => dist(a.getBoundingClientRect()) - dist(b.getBoundingClientRect()))[0];
+      if (!box) { drop = null; mark.style.width = '0px'; return; }
+      const kids = [...box.children].filter((k) => notUI(k) && k !== item);
+      // Before the first block whose middle is past the pointer (same row: by x).
+      const before = kids.find((k) => {
+        const r = k.getBoundingClientRect();
+        return ev.clientY < r.top + r.height / 2
+          || (ev.clientY <= r.bottom && ev.clientX < r.left + r.width / 2);
+      }) || null;
+      drop = { box, before };
+      const r = box.getBoundingClientRect();
+      const last = kids[kids.length - 1];
+      const y = before ? before.getBoundingClientRect().top - 6
+        : last ? last.getBoundingClientRect().bottom + 2 : r.top;
+      place({ left: r.left, top: y, width: r.width, height: 4 });
+    };
+
+    const up = () => {
+      doc.removeEventListener('pointermove', move);
+      doc.removeEventListener('pointerup', up);
+      item.removeAttribute('data-cde-lift');
+      mark.remove();
+      if (!started || !drop) return;
+      pushUndo();
+      const nm = namesOf(body);
+      // The spare half reuses the hidden, emptied media area if there is one.
+      let box = drop.box || body.querySelector(MEDIA_BOX);
+      if (!box) {
+        box = doc.createElement('div');
+        box.className = 'body-media';
+        box.style.setProperty('--cols', '1');
+        body.appendChild(box);
+      }
+      if (!drop.box) {
+        body.dataset.layout = 'right';
+        body.style.removeProperty(nm.a);
+      }
+      box.insertBefore(item, drop.before);
+      // The areas' grids no longer match what they hold.
+      body.querySelectorAll(MEDIA_BOX).forEach((m) => {
+        m.style.removeProperty(nm.ctpl);
+        m.style.removeProperty(nm.rtpl);
+      });
+      if (deckNative(body)) {
+        const has = (sel) => [...(body.querySelector(sel)?.children || [])].some(notUI);
+        if (!has(MEDIA_BOX)) body.dataset.layout = 'text';
+        else if (!has(TEXT_BOX)) body.dataset.layout = 'media';
+        else if (!SIDES.includes(body.dataset.layout)) body.dataset.layout = 'right';
+      }
+      select(current);
+      markDirty('블록 이동 - 저장 대기');
+    };
+    doc.addEventListener('pointermove', move);
+    doc.addEventListener('pointerup', up);
   }
 
   // --- 영역 끌어 배치 바꾸기 ------------------------------------------------
@@ -1373,6 +1577,7 @@
     // A document has no .body to point at, but its text still scales.
     bar.querySelectorAll('[data-act^="fs"]').forEach((b) => { b.disabled = !body && !docMode; });
     bar.querySelector('[data-act="undo"]').disabled = !undoStack.length;
+    bar.querySelector('[data-act="addline"]').disabled = !body;
   }
 
   // The cell the toolbar acts on: the one holding the selection, else the last.
@@ -1893,6 +2098,7 @@
     if (act === 'save') save();
     if (act === 'saveas') saveAs();
     if (act === 'add') askImage(null, null, null);
+    if (act === 'addline') addLine();
     if (act === 'undo') undo();
     if (act === 'fs+') { scaleFont(FS_STEP); return; }
     if (act === 'fs-') { scaleFont(1 / FS_STEP); return; }

@@ -90,8 +90,18 @@ html[data-cde="stage"] [data-cde-slide][data-cde-current] {
   opacity: 0; transition: opacity 0.12s;
 }
 [data-cde-edit] *:hover > .cde-move, .cde-move:hover { opacity: 0.9; }
-/* 글 영역 손잡이는 가운데 위: 왼쪽 위는 첫 불릿의 x 자리다. */
-.body-text > .cde-move, .cde-text > .cde-move { left: 50%; margin-left: -14px; }
+/* 블록 손잡이: x (와 그림 바꾸기) 왼쪽에 선다 */
+.cde-grip.cde-grip-b { left: auto; right: 38px; top: 7px; }
+.cde-swap ~ .cde-grip.cde-grip-b { right: 70px; }
+[data-cde-edit] *:hover > .cde-grip-b, .cde-grip-b:hover { opacity: 1; }
+.cde-insert {
+  position: fixed; z-index: 2147483000; pointer-events: none;
+  height: 4px; border-radius: 2px; background: #2563eb;
+}
+.cde-insert.cde-insert-zone {
+  box-sizing: border-box; background: rgba(37, 99, 235, 0.12);
+  border: 3px dashed #2563eb; border-radius: 10px;
+}
 [data-cde-edit] .body-media img, [data-cde-edit] .cde-media img { cursor: grab; }
 .cde-zone {
   position: fixed; z-index: 2147483000; pointer-events: none; box-sizing: border-box;
